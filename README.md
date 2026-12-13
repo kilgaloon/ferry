@@ -17,10 +17,15 @@ Claude Code keeps each conversation as a local file (`~/.claude/projects/<encode
 ## Install
 
 ```
-go install github.com/kilgaloon/ferry@main       # one binary: client and hub (alpha: no tagged releases yet)
+GOPROXY=direct GOBIN=$HOME/.local/bin go install github.com/kilgaloon/ferry@main     # one binary: client and hub
+ferry version
 ```
 
-Until published, build from source: `go build -o ~/.local/bin/ferry .` (cross-compile for the hub machine with `GOOS=linux GOARCH=amd64`).
+- **`GOPROXY=direct`** is needed during alpha. There are no release tags, and the Go module proxy caches branch lookups (and an early `v0.2.0` tag that has since been deleted from GitHub but stays in the proxy forever), so `@latest` and `@main` through the proxy can install an old build.
+- **Needs Go 1.25 or newer.** This repository uses git's SHA-256 object format, and older Go toolchains cannot fetch it directly (`fatal: mismatched algorithms: client sha1; server sha256`). With an older Go, pin a commit through the proxy instead, which works with any Go version (it downloads the newer toolchain that `go.mod` asks for): `GOBIN=$HOME/.local/bin go install github.com/kilgaloon/ferry@<commit>`.
+- **`GOBIN`** puts the binary where your shell will find it; without it Go installs to `~/go/bin`.
+- To **update**, run the same command again.
+- Or build from source: `go build -o ~/.local/bin/ferry .` — and cross-compile for a hub machine with `GOOS=linux GOARCH=amd64 go build -o ferry-linux .`, then copy it over (copy to a temporary name and `mv` it into place, which works even while the old binary is running).
 
 ## Quick start
 
@@ -62,6 +67,28 @@ claude --resume
 ```
 
 The first push/pull in a directory asks which hub project it belongs to; the answer is remembered, so directory names and paths may differ per machine.
+
+## Running the hub as a service
+
+`ferry serve --install` writes and starts a service for the current user — a **systemd user unit** on Linux (`~/.config/systemd/user/ferry.service`) or a **launchd agent** on macOS (`~/Library/LaunchAgents/io.ferry.hub.plist`). On Linux, `loginctl enable-linger $USER` keeps it running when you're logged out.
+
+```
+systemctl --user status ferry            # is it running?
+systemctl --user restart ferry           # restart (keeps the admin token, devices and all data)
+systemctl --user stop ferry / start ferry
+journalctl --user -u ferry -f            # live logs
+```
+
+Update to a new build and restart:
+
+```
+GOPROXY=direct GOBIN=$HOME/.local/bin go install github.com/kilgaloon/ferry@main     # the unit runs ~/.local/bin/ferry
+systemctl --user restart ferry           # if the install complains the file is busy: stop, install, start
+```
+
+To change how it runs (bind address, port, `--ui`), edit the `ExecStart` line in the unit, then `systemctl --user daemon-reload && systemctl --user restart ferry`. Bind to a private-network address (for example Tailscale's) rather than `0.0.0.0`, which listens on every interface. On macOS use `launchctl unload|load -w ~/Library/LaunchAgents/io.ferry.hub.plist`.
+
+The admin token is printed only on a foreground first start. Run `ferry serve --new-token` once in a terminal if you did not keep it, then start the service; other machines should connect with `ferry join` rather than sharing that token.
 
 ## Commands
 
@@ -265,9 +292,9 @@ Syncing `settings.json` or credentials; two machines editing one live session at
 
 ## Open items
 
-- **No release tags (alpha):** `go install …@main` resolves to a pseudo-version of the latest commit. Tag a release once the interface settles.
-- **SHA-256 repository:** this repo uses git's SHA-256 object format. Verify `go install github.com/kilgaloon/ferry@main` works through the Go module proxy before telling anyone to rely on it; if it doesn't, recreate the GitHub repo with the default SHA-1 format.
+- **No release tags (alpha):** install with `GOPROXY=direct …@main`. The Go proxy still lists a stale `v0.2.0` from before that tag was deleted, so `@latest` through the proxy returns it; a future tag must be higher than `v0.2.0` to take over `@latest`.
+- **SHA-256 repository (known limitation):** `GOPROXY=direct` needs Go 1.25+ (tested: Go 1.25.2 works, Go 1.24.5 fails with "mismatched algorithms"). Installing through the proxy by commit hash works with older Go. For a wider audience, recreate the repository with the default SHA-1 format under a **new name** — the existing module path's proxy history (stale `v0.2.0`) cannot be cleaned.
 - **Remotes (idea, not built):** named remotes like git (`ferry remote add mac2 http://…`, `ferry pull --from mac2`), so any machine running `ferry serve` can act as a peer and the devbox is just the default. The protocol already supports it.
 - **Windows:** the encoding of `~/.claude/projects` directory names is unverified there.
 - **Browser UI** has been syntax-checked and its endpoints tested, but not clicked through in a browser.
-- **systemd install** is untested; the launchd plist output is verified, and neither is installed by the tests.
+- **Service install:** the systemd user unit is in use on a Linux host (start, restart, enable and linger all confirmed there). The launchd agent output is verified but has not been installed by the tests.
