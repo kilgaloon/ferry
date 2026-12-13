@@ -149,8 +149,8 @@ func (h *Hub) bundlePut(w http.ResponseWriter, r *http.Request) {
 	}
 	os.MkdirAll(filepath.Dir(h.sigsPath(kind, project)), 0o700)
 	writeJSON(h.sigsPath(kind, project), sigs)
-	machine, remote := h.who(r)
-	h.audit(AuditEntry{Op: "bundle-push", Project: project, Kind: kind, Files: len(written), Machine: machine, Remote: remote})
+	machine, remote, device := h.who(r)
+	h.audit(AuditEntry{Op: "bundle-push", Project: project, Kind: kind, Files: len(written), Machine: machine, Remote: remote, Device: device})
 	jsonOut(w, map[string]string{"ok": "stored"})
 }
 
@@ -175,7 +175,7 @@ func (h *Hub) bundleSigs(w http.ResponseWriter, r *http.Request) {
 	defer h.mu.Unlock()
 	kind, project := r.PathValue("kind"), r.URL.Query().Get("project")
 	sigs := h.loadSigs(kind, project)
-	machine, _ := h.who(r)
+	machine, _, _ := h.who(r)
 	n := 0
 	for _, f := range body.Files {
 		if !allow(f.Path) || strings.Contains(f.Path, "..") {
@@ -189,7 +189,7 @@ func (h *Hub) bundleSigs(w http.ResponseWriter, r *http.Request) {
 	}
 	os.MkdirAll(filepath.Dir(h.sigsPath(kind, project)), 0o700)
 	writeJSON(h.sigsPath(kind, project), sigs)
-	_, remote := h.who(r)
-	h.audit(AuditEntry{Op: "bundle-sign", Project: project, Kind: kind, Files: n, Signed: n > 0, KeyID: body.KeyID, Machine: machine, Remote: remote})
+	_, remote, device := h.who(r)
+	h.audit(AuditEntry{Op: "bundle-sign", Project: project, Kind: kind, Files: n, Signed: n > 0, KeyID: body.KeyID, Machine: machine, Remote: remote, Device: device})
 	jsonOut(w, map[string]int{"recorded": n})
 }

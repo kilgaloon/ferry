@@ -20,13 +20,16 @@ import (
 	"time"
 )
 
-const version = "0.2.0"
+const version = "0.3.0-alpha"
 
 const usage = `ferry — carry Claude Code conversations between machines through a hub you control
 
   ferry serve [--dir D] [--port P] [--bind ADDR] [--ui] [--tls-cert F --tls-key F] [--new-token]
   ferry serve --install [--dry-run]        install the hub as a systemd/launchd service
   ferry init                               save hub URL + token for this machine
+  ferry join --from HOST | HUB_URL CODE    connect a new machine (over SSH, or with a one-time code)
+  ferry pair                               print a one-time join command for a new machine
+  ferry devices [revoke NAME]              list / revoke the machines that can use the hub
   ferry ls   [--hub] [-q TEXT] [-g TEXT]   list sessions (local, or on the hub)
   ferry push [ID...] [--all] [-q|-g TEXT]  upload sessions (no IDs = pick interactively)
   ferry pull [ID...] [--all] [-q|-g TEXT]  download sessions (no IDs = pick interactively)
@@ -1244,6 +1247,14 @@ func main() {
 		cmdRm(args[1:])
 	case "key":
 		cmdKey(args[1:])
+	case "join":
+		cmdJoin(args[1:])
+	case "pair":
+		cmdPair(args[1:])
+	case "devices":
+		cmdDevices(args[1:])
+	case "device-export": // internal: used by `ferry join --from` over ssh
+		cmdDeviceExport(args[1:])
 	case "projects":
 		cmdProjects()
 	case "map":

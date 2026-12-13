@@ -2,7 +2,7 @@
 
 Carry your Claude Code conversations — and the files that make a machine feel like *yours* — between computers through a hub you control.
 
-> **Status: v0.2.0.** Built and tested locally with simulated machines and a hub. Module path: `github.com/kilgaloon/ferry`.
+> **Status: alpha (0.3.0-alpha).** Interfaces and the hub's on-disk format may still change. No release tags are published; install from `main`. Built and tested locally with simulated machines and a hub. Module path: `github.com/kilgaloon/ferry`.
 
 ## Why
 
@@ -17,7 +17,7 @@ Claude Code keeps each conversation as a local file (`~/.claude/projects/<encode
 ## Install
 
 ```
-go install github.com/kilgaloon/ferry@latest     # one binary: client and hub
+go install github.com/kilgaloon/ferry@main       # one binary: client and hub (alpha: no tagged releases yet)
 ```
 
 Until published, build from source: `go build -o ~/.local/bin/ferry .` (cross-compile for the hub machine with `GOOS=linux GOARCH=amd64`).
@@ -32,16 +32,25 @@ ferry serve --ui --bind 100.x.y.z          # prints a token ONCE; save it
 
 The default bind is `127.0.0.1` (this machine only). If you bind to a specific address, `127.0.0.1` is **no longer reachable** — use that address for clients on the hub machine too.
 
-**2. Configure each machine**
+**2. Configure the first machine**
 
 ```
-ferry init                                  # hub URL (http://100.x.y.z:7777) + token
-ferry key new                               # first machine only: create the signing key
-ferry key show                              # copy the key to your other machines yourself…
-ferry key import                            # …and import it there. `ferry key id` must match everywhere
+ferry init                                  # hub URL (http://100.x.y.z:7777) + the admin token printed in step 1
+ferry key new                               # create the signing key (optional but recommended)
 ```
 
-**3. Move a conversation**
+**3. Connect every other machine** — no tokens or keys to copy by hand:
+
+```
+ferry join --from devbox                    # over SSH, from any machine that already has ferry set up
+# or, without SSH access:
+ferry pair                                  # on a configured machine → prints:  ferry join http://100.x.y.z:7777 K7M2-9QXA-TF3R
+ferry join http://100.x.y.z:7777 K7M2-9QXA-TF3R --machine macbook-2     # on the new machine (code works once, for 10 minutes)
+```
+
+Each machine gets its **own named token** (see `ferry devices`) and, if the first machine has a signing key, the same key. Check `ferry key id` prints the same value everywhere.
+
+**4. Move a conversation**
 
 ```
 cd ~/Projects/myapp
@@ -60,13 +69,17 @@ The first push/pull in a directory asks which hub project it belongs to; the ans
 |---|---|
 | `ferry serve [--dir D] [--port P] [--bind ADDR] [--ui] [--tls-cert F --tls-key F] [--new-token]` | Run the hub. Defaults: dir `~/.ferry`, port 7777, bind `127.0.0.1`. `--ui` serves the web UI at `/`. `--new-token` rotates the token. |
 | `ferry serve --install [--dry-run]` | Install the hub as a systemd (Linux) or launchd (macOS) service that starts on boot. The token is only printed on a foreground start — run `ferry serve --new-token` once first if you haven't saved it. |
-| `ferry init [--hub-url U] [--token T] [--machine NAME] [--sign]` | Save hub URL and token for this machine (config is mode 0600). `--machine` sets the name recorded in the audit log (default: hostname). `--sign` creates a signing key if there is none. |
+| `ferry init [--hub-url U] [--token T] [--machine NAME] [--sign]` | Manual setup with a token (normally only the first machine; others use `join`). Save hub URL and token for this machine (config is mode 0600). `--machine` sets the name recorded in the audit log (default: hostname). `--sign` creates a signing key if there is none. |
 | `ferry ls [--hub\|--local] [-q TEXT] [-g TEXT] [--full]` | One table of the current project's sessions on **both** this machine and the hub (see below). |
 | `ferry push [ID...] [--all] [-q\|-g TEXT]` | Upload sessions. No IDs → interactive picker. |
 | `ferry pull [ID...] [--all] [-q\|-g TEXT]` | Download sessions. No IDs → interactive picker. |
 | `ferry rm ID` | Move a hub session to the hub's trash (asks first). |
 | `ferry projects` | Show this machine's directory→project mappings and the projects on the hub. |
 | `ferry map [NAME]` | (Re)map the current directory to a hub project. |
+| `ferry join --from HOST [--machine NAME] [--hub-url URL]` | Connect this machine using the setup of another machine reachable over SSH: hub URL, a **new device token for this machine**, and the signing key. Nothing is shown or copied by hand. |
+| `ferry join HUB_URL CODE [--machine NAME]` | Connect using a one-time code from `ferry pair`. |
+| `ferry pair` | On a configured machine: print a one-time join command (valid 10 minutes, single use). |
+| `ferry devices [revoke NAME]` | List the machines that can use the hub (name, created, last used) or cut one off. The original token shows as `admin` and is rotated with `ferry serve --new-token`. |
 | `ferry key new\|show\|import\|id\|remove` | Manage the signing key — see [Integrity & signing](#integrity--signing). |
 | `ferry version`, `ferry help` | |
 
@@ -182,7 +195,7 @@ Client: `~/.config/ferry/config.json` (mode 0600; override with `FERRY_CONFIG`, 
 Hub: `--dir` (default `~/.ferry`):
 
 ```
-<dir>/ferry.json                            token hash
+<dir>/ferry.json                            admin token hash + device token hashes
 <dir>/audit.log                             append-only audit log
 <dir>/projects/<p>/sessions/<id>.jsonl      conversations (+ <id>/ subdirs)
 <dir>/projects/<p>/sessions/<id>.sig.json   signature record      <id>.meta.json   UI title
@@ -198,6 +211,11 @@ HTTP + JSON, `Authorization: Bearer <token>`; the machine name travels in `X-Fer
 
 ```
 GET    /api/ping
+GET    /api/devices
+POST   /api/devices                               {"name":…} → {name, token}   (token shown once)
+DELETE /api/devices/{name}
+POST   /api/pair                                  {id, blob}  open a one-time pairing offer
+POST   /api/pair/redeem                           {id, name} → {name, token, blob}   (unauthenticated; rate-limited)
 GET    /api/projects
 GET    /api/projects/{p}/sessions?q=&g=
 GET    /api/projects/{p}/sessions/{id}/tar        (headers: X-Ferry-SHA, X-Ferry-Size, X-Ferry-Sig, X-Ferry-KeyID)
@@ -220,12 +238,14 @@ DELETE /api/bundle/{kind}/file?project=&path=     → trash
 
 Sessions contain source code, secrets and tool output.
 
-- Token auth is required for every API call; the token is stored **hashed** on the hub and printed once.
+- Token auth is required for every API call. Tokens are stored **hashed** on the hub (`ferry.json`) and shown once. Each machine has its **own named token**, so one can be revoked (`ferry devices revoke NAME`) without touching the others; the audit log records which device made each change.
+- **Pairing codes** (`ferry pair`) are 12 characters from a 31-symbol alphabet (~59 bits), single-use and valid for 10 minutes. The hub only sees an id derived from the code (PBKDF2) and a blob encrypted with a different PBKDF2-derived key (AES-256-GCM), so it can never read the signing key inside. The redeem endpoint is the only unauthenticated one; it answers wrong, expired and used codes identically and rate-limits an address after 10 failures per 10 minutes.
+- `ferry join --from` relies on SSH for confidentiality and authenticity; the hub URL is refused if the source machine only knows the hub as `localhost`, and nothing is created on the hub before that check passes.
 - The hub binds to `127.0.0.1` by default. For remote use: an address on a private network such as Tailscale/WireGuard, an SSH tunnel, or `--tls-cert/--tls-key`. Binding to a non-loopback address without TLS prints a warning.
 - Archive extraction rejects absolute paths, `..`, and anything outside the expected names; project names and ids are validated.
 - Data is staged and verified before it replaces anything. Conversation files are never edited in place by the hub or UI.
 - No telemetry, no outbound network calls.
-- **If a token was ever pasted somewhere it shouldn't be**, rotate it: restart the hub with `--new-token`, then `ferry init` again on each machine.
+- **If a token leaked**: revoke that device (`ferry devices revoke NAME`) and re-join it, or rotate the admin token with `ferry serve --new-token` (device tokens stay valid).
 - Treat the signing key like an SSH private key.
 
 ## Troubleshooting
@@ -234,6 +254,8 @@ Sessions contain source code, secrets and tool output.
 - **`REFUSED … (otherkey)`** — this machine's key differs from the one that signed the data. Compare `ferry key id` on both machines.
 - **`REFUSED … (TAMPERED?)`** — the hub file changed after it was recorded at push time. Inspect the hub copy (and its audit history) before trusting it; push again from a machine you trust to replace it.
 - **`integrity check failed` / 422** — the data changed or was corrupted in transit, often because a running session grew while uploading. Run the command again.
+- **`ferry join` says the code is invalid or expired** — codes work once, for 10 minutes, and ten wrong tries from one address lock that address out for a while. Run `ferry pair` again.
+- **`ferry join --from` says the hub only works on that machine** — the source machine reaches the hub as `localhost`. Pass `--hub-url http://<hub address>:7777`.
 - **`ferry ls` says `unsigned` for old sessions** — pushed before a key existed; `ferry push` them again.
 - **Hub shows old behavior after an update** — a running process keeps its old code; restart `ferry serve`.
 
@@ -243,7 +265,8 @@ Syncing `settings.json` or credentials; two machines editing one live session at
 
 ## Open items
 
-- **SHA-256 repository:** this repo uses git's SHA-256 object format. Verify `go install github.com/kilgaloon/ferry@latest` works through the Go module proxy before telling anyone to rely on it; if it doesn't, recreate the GitHub repo with the default SHA-1 format.
+- **No release tags (alpha):** `go install …@main` resolves to a pseudo-version of the latest commit. Tag a release once the interface settles.
+- **SHA-256 repository:** this repo uses git's SHA-256 object format. Verify `go install github.com/kilgaloon/ferry@main` works through the Go module proxy before telling anyone to rely on it; if it doesn't, recreate the GitHub repo with the default SHA-1 format.
 - **Remotes (idea, not built):** named remotes like git (`ferry remote add mac2 http://…`, `ferry pull --from mac2`), so any machine running `ferry serve` can act as a peer and the devbox is just the default. The protocol already supports it.
 - **Windows:** the encoding of `~/.claude/projects` directory names is unverified there.
 - **Browser UI** has been syntax-checked and its endpoints tested, but not clicked through in a browser.

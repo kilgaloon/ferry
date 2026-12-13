@@ -22,6 +22,7 @@ type AuditEntry struct {
 	KeyID   string `json:"keyid,omitempty"`
 	Machine string `json:"machine,omitempty"`
 	Remote  string `json:"remote,omitempty"`
+	Device  string `json:"device,omitempty"` // which token was used (authoritative; Machine is self-reported)
 }
 
 func (h *Hub) audit(e AuditEntry) {

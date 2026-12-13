@@ -67,7 +67,7 @@ func (h *Hub) getHash(w http.ResponseWriter, r *http.Request) {
 	jsonOut(w, map[string]string{"sha": sum})
 }
 
-func (h *Hub) who(r *http.Request) (machine, remote string) {
+func (h *Hub) who(r *http.Request) (machine, remote, device string) {
 	machine = strings.Map(func(c rune) rune {
 		if c < 32 || c == 127 {
 			return -1
@@ -78,6 +78,7 @@ func (h *Hub) who(r *http.Request) (machine, remote string) {
 		machine = machine[:64]
 	}
 	remote, _, _ = net.SplitHostPort(r.RemoteAddr)
+	device = deviceOf(r)
 	return
 }
 
@@ -194,10 +195,10 @@ func (h *Hub) putSession(w http.ResponseWriter, r *http.Request) {
 		httpErr(w, code, err.Error())
 		return
 	}
-	machine, remote := h.who(r)
+	machine, remote, device := h.who(r)
 	sig, kid := r.Header.Get("X-Ferry-Sig"), r.Header.Get("X-Ferry-KeyID")
 	writeJSON(sidecar(dir, id, "sig"), sigMeta{SHA: want, Sig: sig, KeyID: kid, Machine: machine, Time: time.Now().UTC().Format(time.RFC3339)})
-	h.audit(AuditEntry{Op: "push", Project: r.PathValue("p"), ID: id, Size: size, SHA: want, Signed: sig != "", KeyID: kid, Machine: machine, Remote: remote})
+	h.audit(AuditEntry{Op: "push", Project: r.PathValue("p"), ID: id, Size: size, SHA: want, Signed: sig != "", KeyID: kid, Machine: machine, Remote: remote, Device: device})
 	jsonOut(w, map[string]string{"ok": "stored"})
 }
 
@@ -221,8 +222,8 @@ func (h *Hub) renameSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(sidecar(dir, id, "meta"), map[string]string{"title": strings.TrimSpace(body.Title)})
-	machine, remote := h.who(r)
-	h.audit(AuditEntry{Op: "rename", Project: r.PathValue("p"), ID: id, Machine: machine, Remote: remote})
+	machine, remote, device := h.who(r)
+	h.audit(AuditEntry{Op: "rename", Project: r.PathValue("p"), ID: id, Machine: machine, Remote: remote, Device: device})
 	jsonOut(w, map[string]string{"ok": "renamed"})
 }
 
@@ -243,8 +244,8 @@ func (h *Hub) deleteSession(w http.ResponseWriter, r *http.Request) {
 	for _, k := range []string{"sig", "meta"} {
 		os.Rename(sidecar(dir, id, k), sidecar(trash, id, k))
 	}
-	machine, remote := h.who(r)
-	h.audit(AuditEntry{Op: "delete", Project: r.PathValue("p"), ID: id, Machine: machine, Remote: remote})
+	machine, remote, device := h.who(r)
+	h.audit(AuditEntry{Op: "delete", Project: r.PathValue("p"), ID: id, Machine: machine, Remote: remote, Device: device})
 	jsonOut(w, map[string]string{"ok": "moved to trash", "trash": trash})
 }
 

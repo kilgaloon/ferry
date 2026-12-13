@@ -1,11 +1,7 @@
 package main
 
 import (
-	"crypto/rand"
-	"crypto/sha256"
-	"crypto/subtle"
 	_ "embed"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -13,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 )
@@ -22,20 +17,19 @@ import (
 var uiHTML []byte
 
 type Hub struct {
-	dir       string
-	tokenHash [32]byte
-	ui        bool
-	mu        sync.Mutex
-	auditMu   sync.Mutex
+	dir      string
+	ui       bool
+	mu       sync.Mutex
+	auditMu  sync.Mutex
+	dmu      sync.Mutex // guards st
+	st       hubState
+	lastSave time.Time
+	omu      sync.Mutex // guards offers, fails
+	offers   map[string]pairOffer
+	fails    map[string][]time.Time
 }
 
 func (h *Hub) sessDir(p string) string { return filepath.Join(h.dir, "projects", p, "sessions") }
-
-func (h *Hub) authed(r *http.Request) bool {
-	tok := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-	sum := sha256.Sum256([]byte(tok))
-	return subtle.ConstantTimeCompare(sum[:], h.tokenHash[:]) == 1
-}
 
 func jsonOut(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
@@ -55,10 +49,12 @@ func (h *Hub) routes() http.Handler {
 	}
 	api := func(pattern string, f http.HandlerFunc) {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			if !h.authed(r) {
+			dev, ok := h.auth(r)
+			if !ok {
 				httpErr(w, 401, "unauthorized")
 				return
 			}
+			r = withDevice(r, dev)
 			r.Body = http.MaxBytesReader(w, r.Body, 2<<30)
 			f(w, r)
 		})
@@ -75,22 +71,17 @@ func (h *Hub) routes() http.Handler {
 	api("GET /api/bundle/{kind}/manifest", h.bundleManifest)
 	api("POST /api/bundle/{kind}/fetch", h.bundleFetch)
 	api("PUT /api/bundle/{kind}", h.bundlePut)
+	api("GET /api/devices", h.listDevices)
+	api("POST /api/devices", h.createDevice)
+	api("DELETE /api/devices/{name}", h.deleteDevice)
+	api("POST /api/pair", h.createOffer)
+	mux.HandleFunc("POST /api/pair/redeem", h.redeem)
 	api("PUT /api/bundle/{kind}/sigs", h.bundleSigs)
 	api("GET /api/projects/{p}/sessions/{id}/history", h.sessionHistory)
 	api("GET /api/audit", h.auditList)
 	api("GET /api/bundle/{kind}/file", h.bundleFile)
 	api("DELETE /api/bundle/{kind}/file", h.bundleFileDelete)
 	return mux
-}
-
-type hubState struct {
-	TokenHash string `json:"tokenHash"`
-}
-
-func newToken() string {
-	b := make([]byte, 24)
-	rand.Read(b)
-	return hex.EncodeToString(b)
 }
 
 func runServe(args []string) {
@@ -112,22 +103,17 @@ func runServe(args []string) {
 		installService(d, *port, *bind, *ui, *cert, *key, *dry)
 		return
 	}
-	statePath := filepath.Join(d, "ferry.json")
-	var st hubState
-	if b, err := os.ReadFile(statePath); err == nil {
-		json.Unmarshal(b, &st)
-	}
-	if st.TokenHash == "" || *newTok {
+	h := &Hub{dir: d, ui: *ui, offers: map[string]pairOffer{}, fails: map[string][]time.Time{}}
+	h.loadState()
+	if h.st.TokenHash == "" || *newTok {
 		tok := newToken()
-		sum := sha256.Sum256([]byte(tok))
-		st.TokenHash = hex.EncodeToString(sum[:])
-		b, _ := json.Marshal(st)
-		os.WriteFile(statePath, b, 0o600)
-		fmt.Printf("\nNew hub token (shown once, store it with `ferry init`):\n\n  %s\n\n", tok)
+		h.st.TokenHash = hashToken(tok)
+		h.dmu.Lock()
+		h.saveState()
+		h.dmu.Unlock()
+		fmt.Printf("\nNew admin token (shown once, store it with `ferry init`):\n\n  %s\n\n", tok)
+		fmt.Println("Other machines should join with `ferry join` / `ferry pair` instead of sharing this token.")
 	}
-	h := &Hub{dir: d, ui: *ui}
-	raw, _ := hex.DecodeString(st.TokenHash)
-	copy(h.tokenHash[:], raw)
 
 	addr := net.JoinHostPort(*bind, strconv.Itoa(*port))
 	scheme := "http"
