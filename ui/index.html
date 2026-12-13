@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ferry</title>
+<style>
+  :root { --bg:#fff; --fg:#1b1f24; --mut:#6b7280; --line:#e5e7eb; --acc:#2563eb; --bad:#b91c1c; --card:#f8fafc; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#0f1115; --fg:#e6e8eb; --mut:#9aa3af; --line:#252a31; --acc:#6ea0ff; --bad:#f87171; --card:#161a20; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui,sans-serif; background:var(--bg); color:var(--fg); }
+  header { display:flex; gap:12px; align-items:center; padding:10px 16px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:16px; margin:0; }
+  main { display:grid; grid-template-columns:220px 1fr; min-height:calc(100vh - 49px); }
+  nav { border-right:1px solid var(--line); padding:8px; }
+  nav button { display:block; width:100%; text-align:left; margin:2px 0; }
+  section { padding:12px 16px; min-width:0; }
+  button, input { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:6px; padding:5px 10px; }
+  button { cursor:pointer; } button:hover { border-color:var(--acc); }
+  button.sel { border-color:var(--acc); }
+  button.danger { color:var(--bad); }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mut); font-weight:500; font-size:12px; }
+  td.t { max-width:520px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  tr.row:hover { background:var(--card); cursor:pointer; }
+  .mut { color:var(--mut); } .bar { display:flex; gap:8px; margin-bottom:10px; align-items:center; flex-wrap:wrap; }
+  #login { max-width:380px; margin:12vh auto; display:flex; flex-direction:column; gap:10px; }
+  .msg { border:1px solid var(--line); border-radius:8px; padding:8px 10px; margin:8px 0; background:var(--card); white-space:pre-wrap; overflow-wrap:anywhere; }
+  .msg.user { border-left:3px solid var(--acc); } .msg .who { font-size:11px; color:var(--mut); text-transform:uppercase; margin-bottom:4px; }
+  .tool { color:var(--mut); font-family:ui-monospace,monospace; font-size:12px; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<header><h1>⛴ ferry</h1><span class="mut" id="where"></span><span style="flex:1"></span><button id="logout" class="hidden">Sign out</button></header>
+
+<div id="login" class="hidden">
+  <strong>Hub token</strong>
+  <input id="tok" type="password" placeholder="paste the token printed by `ferry serve`" autocomplete="off">
+  <button id="go">Sign in</button>
+  <span class="mut" id="lerr"></span>
+</div>
+
+<main id="app" class="hidden">
+  <nav id="projects"></nav>
+  <section>
+    <div class="bar" id="tabs">
+      <button data-tab="sessions" class="sel">Sessions</button>
+      <button data-tab="memory">Memory</button>
+      <button data-tab="files">Project files</button>
+      <span class="mut" id="tabnote"></span>
+    </div>
+    <div id="filesview" class="hidden">
+      <table><thead><tr><th>Path</th><th>Size</th><th>Updated</th></tr></thead><tbody id="frows"></tbody></table>
+      <div id="fempty" class="mut hidden">Nothing stored here yet. Use <code>ferry push --memory yes</code> / <code>--files yes</code> / <code>--user yes</code>.</div>
+      <div id="fdetail" class="hidden">
+        <div class="bar"><button id="fback">← back</button><strong id="fname"></strong><span style="flex:1"></span>
+          <button id="fdl">Download</button><button id="fdel" class="danger">Delete</button></div>
+        <pre class="msg" id="fbody"></pre>
+      </div>
+    </div>
+    <div id="list">
+      <div class="bar">
+        <input id="q" placeholder="search…" size="32">
+        <label><input type="checkbox" id="full"> search full conversation text</label>
+        <span class="mut" id="count"></span>
+      </div>
+      <table><thead><tr><th>Updated</th><th>Title / first prompt</th><th>Turns</th><th>Size</th><th>Last push from</th><th>Signature</th><th>ID</th></tr></thead><tbody id="rows"></tbody></table>
+    </div>
+    <div id="view" class="hidden">
+      <div class="bar">
+        <button id="back">← back</button><strong id="vtitle"></strong><span style="flex:1"></span>
+        <button id="dl">Download</button><button id="rn">Rename</button><button id="rm" class="danger">Delete</button>
+      </div>
+      <div id="msgs"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+let token = localStorage.getItem('ferryToken') || '', project = null, cur = null, mode = 'project', tab = 'sessions', curFile = null;
+const $ = id => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+
+async function api(path, opt = {}) {
+  const r = await fetch(path, { ...opt, headers: { ...(opt.headers || {}), Authorization: 'Bearer ' + token, 'X-Ferry-Machine': 'web-ui' } });
+  if (r.status === 401) { signOut(); throw new Error('unauthorized'); }
+  if (!r.ok) throw new Error(await r.text());
+  return r;
+}
+function signOut() { localStorage.removeItem('ferryToken'); token = ''; show(false); }
+function show(on) {
+  $('login').classList.toggle('hidden', on); $('app').classList.toggle('hidden', !on); $('logout').classList.toggle('hidden', !on);
+}
+$('go').onclick = async () => {
+  token = $('tok').value.trim();
+  try { await api('/api/ping'); localStorage.setItem('ferryToken', token); $('tok').value = ''; start(); }
+  catch (e) { $('lerr').textContent = 'Sign-in failed'; }
+};
+$('logout').onclick = signOut;
+
+async function start() {
+  show(true);
+  const ps = await (await api('/api/projects')).json();
+  const nav = $('projects'); nav.replaceChildren();
+  ps.forEach(p => {
+    const b = el('button', '', p.name + '  (' + p.sessions + ')');
+    b.onclick = () => { mode = 'project'; project = p.name; [...nav.children].forEach(c => c.classList.remove('sel')); b.classList.add('sel'); setTab('sessions'); };
+    nav.appendChild(b);
+  });
+  const ub = el('button', '', 'User config (~/.claude)'); ub.style.marginTop = '12px';
+  ub.onclick = () => { mode = 'user'; project = null; [...nav.children].forEach(c => c.classList.remove('sel')); ub.classList.add('sel'); setTab('files'); };
+  nav.appendChild(ub);
+  const ab = el('button', '', 'Audit log');
+  ab.onclick = () => { mode = 'audit'; project = null; [...nav.children].forEach(c => c.classList.remove('sel')); ab.classList.add('sel'); loadAudit(); };
+  nav.appendChild(ab);
+  if (!ps.length) nav.insertBefore(el('div', 'mut', 'No projects yet. Run `ferry push`.'), ub);
+  else nav.children[0].click();
+}
+
+function fmtSize(n) { for (const u of ['B','KB','MB','GB']) { if (n < 1024 || u === 'GB') return (u === 'B' ? n : n.toFixed(1)) + ' ' + u; n /= 1024; } }
+function fmtDate(t) { return new Date(t * 1000).toLocaleString([], { month:'short', day:'numeric', hour:'2-digit', minute:'2-digit' }); }
+
+let timer;
+$('q').oninput = $('full').onchange = () => { clearTimeout(timer); timer = setTimeout(loadList, 250); };
+
+// ----- tabs: sessions / memory / project files / user config -----
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => setTab(b.dataset.tab));
+function setTab(t) {
+  $('tabs').classList.remove('hidden');
+  const th = $('frows').parentElement.querySelector('thead'); th.replaceChildren((() => { const tr = el('tr'); ['Path', 'Size', 'Updated'].forEach(h => tr.appendChild(el('th', '', h))); return tr; })());
+  tab = mode === 'user' ? 'files' : t;
+  document.querySelectorAll('#tabs button').forEach(b => { b.classList.toggle('sel', b.dataset.tab === tab && mode !== 'user'); b.classList.toggle('hidden', mode === 'user'); });
+  $('where').textContent = mode === 'user' ? 'user config' : project;
+  $('tabnote').textContent = mode === 'user' ? '~/.claude: CLAUDE.md, AGENTS.md, skills, agents, commands, keybindings' : '';
+  $('view').classList.add('hidden');
+  if (tab === 'sessions') { $('filesview').classList.add('hidden'); loadList(); }
+  else { $('list').classList.add('hidden'); loadFiles(); }
+}
+const kindOf = () => mode === 'user' ? 'user' : tab;   // memory | files | user
+const fq = extra => '?project=' + encodeURIComponent(mode === 'user' ? '' : project) + (extra || '');
+
+async function loadFiles() {
+  $('filesview').classList.remove('hidden'); $('fdetail').classList.add('hidden');
+  const rows = await (await api('/api/bundle/' + kindOf() + '/manifest' + fq())).json();
+  const tb = $('frows'); tb.replaceChildren();
+  $('fempty').classList.toggle('hidden', rows.length > 0);
+  $('frows').parentElement.classList.toggle('hidden', rows.length === 0);
+  rows.forEach(f => {
+    const tr = el('tr', 'row');
+    tr.append(el('td', '', f.path), el('td', '', fmtSize(f.size)), el('td', 'mut', fmtDate(f.mtime)));
+    tr.onclick = () => openFile(f);
+    tb.appendChild(tr);
+  });
+}
+async function openFile(f) {
+  curFile = f; $('frows').parentElement.classList.add('hidden'); $('fdetail').classList.remove('hidden');
+  $('fname').textContent = f.path; $('fbody').textContent = 'loading…';
+  const t = await (await api('/api/bundle/' + kindOf() + '/file' + fq('&path=' + encodeURIComponent(f.path)))).text();
+  $('fbody').textContent = t.length > 200000 ? t.slice(0, 200000) + '\n… (truncated; download for the full file)' : t;
+}
+$('fback').onclick = loadFiles;
+$('fdl').onclick = async () => {
+  const b = await (await api('/api/bundle/' + kindOf() + '/file' + fq('&path=' + encodeURIComponent(curFile.path)))).blob();
+  const a = el('a'); a.href = URL.createObjectURL(b); a.download = curFile.path.split('/').pop(); a.click(); URL.revokeObjectURL(a.href);
+};
+$('fdel').onclick = async () => {
+  if (!confirm('Move this file to the hub trash?\n\n' + curFile.path)) return;
+  await api('/api/bundle/' + kindOf() + '/file' + fq('&path=' + encodeURIComponent(curFile.path)), { method: 'DELETE' });
+  loadFiles();
+};
+
+async function loadAudit() {
+  $('tabs').classList.add('hidden'); $('list').classList.add('hidden'); $('view').classList.add('hidden');
+  $('filesview').classList.remove('hidden'); $('fdetail').classList.add('hidden'); $('fempty').classList.add('hidden');
+  $('where').textContent = 'audit log';
+  const rows = (await (await api('/api/audit?limit=300')).json()).reverse();
+  const tb = $('frows'); tb.replaceChildren(); tb.parentElement.classList.remove('hidden');
+  tb.parentElement.querySelector('thead').replaceChildren((() => { const tr = el('tr'); ['When', 'What', 'Machine', 'Signed'].forEach(h => tr.appendChild(el('th', '', h))); return tr; })());
+  rows.forEach(e => { const tr = el('tr');
+    tr.append(el('td', 'mut', new Date(e.time).toLocaleString()), el('td', '', [e.op, e.project, e.kind, e.id && e.id.slice(0, 8)].filter(Boolean).join(' ')),
+      el('td', '', (e.machine || '?') + (e.remote ? ' (' + e.remote + ')' : '')), el('td', 'mut', e.signed ? '✓ ' + e.keyid : 'no'));
+    tb.appendChild(tr); });
+}
+
+async function loadList() {
+  $('view').classList.add('hidden'); $('list').classList.remove('hidden');
+  $('where').textContent = project;
+  const q = $('q').value.trim(), full = $('full').checked;
+  const params = new URLSearchParams(); if (q) params.set(full ? 'g' : 'q', q);
+  const rows = await (await api('/api/projects/' + encodeURIComponent(project) + '/sessions?' + params)).json();
+  $('count').textContent = rows.length + ' sessions';
+  const tb = $('rows'); tb.replaceChildren();
+  rows.forEach(s => {
+    const tr = el('tr', 'row');
+    tr.append(el('td', 'mut', fmtDate(s.mtime)), el('td', 't', (s.title || '(untitled)') + (s.first ? ' — ' + s.first : '')),
+      el('td', '', String(s.turns)), el('td', '', fmtSize(s.size)), el('td', 'mut', s.machine || '—'),
+      el('td', s.stale ? '' : 'mut', s.stale ? '⚠ changed after push' : s.sig ? '✓ signed ' + s.keyid : 'unsigned'), el('td', 'mut', s.id.slice(0, 8)));
+    if (s.stale) tr.lastChild.previousSibling.style.color = 'var(--bad)';
+    tr.onclick = () => openSession(s);
+    tb.appendChild(tr);
+  });
+}
+
+function textOf(c) {
+  if (typeof c === 'string') return c;
+  if (!Array.isArray(c)) return '';
+  return c.map(x => x.type === 'text' ? x.text : x.type === 'tool_use' ? '⚙ ' + x.name : x.type === 'tool_result' ? '' : '').filter(Boolean).join('\n');
+}
+
+async function openSession(s) {
+  cur = s; $('list').classList.add('hidden'); $('view').classList.remove('hidden');
+  $('vtitle').textContent = s.title || s.id;
+  const box = $('msgs'); box.replaceChildren(el('div', 'mut', 'loading…'));
+  const raw = await (await api('/api/projects/' + encodeURIComponent(project) + '/sessions/' + s.id + '/raw')).text();
+  box.replaceChildren();
+  const hist = await (await api('/api/projects/' + encodeURIComponent(project) + '/sessions/' + s.id + '/history')).json();
+  const hb = el('div', 'msg');
+  hb.appendChild(el('div', 'who', 'history on this hub' + (s.stale ? ' — WARNING: the file changed after its last recorded push' : '') + ' · signatures are verified by the ferry CLI with your key, not in the browser'));
+  hist.forEach(e => hb.appendChild(el('div', 'tool', new Date(e.time).toLocaleString() + '  ' + e.op + (e.size ? '  ' + fmtSize(e.size) : '') + '  from ' + (e.machine || '?') + (e.remote ? ' (' + e.remote + ')' : '') + (e.signed ? '  signed ' + e.keyid : '  unsigned'))));
+  if (!hist.length) hb.appendChild(el('div', 'tool', 'no recorded pushes'));
+  box.appendChild(hb);
+  raw.split('\n').forEach(line => {
+    if (!line.startsWith('{')) return;
+    let o; try { o = JSON.parse(line); } catch { return; }
+    if ((o.type !== 'user' && o.type !== 'assistant') || o.isSidechain) return;
+    const t = textOf(o.message && o.message.content).trim();
+    if (!t) return;
+    const m = el('div', 'msg ' + o.type); m.appendChild(el('div', 'who', o.type));
+    m.appendChild(el('div', t.startsWith('⚙') ? 'tool' : '', t.length > 6000 ? t.slice(0, 6000) + '\n… (truncated; download for the full text)' : t));
+    box.appendChild(m);
+  });
+}
+$('back').onclick = loadList;
+$('dl').onclick = async () => {
+  const b = await (await api('/api/projects/' + encodeURIComponent(project) + '/sessions/' + cur.id + '/raw')).blob();
+  const a = el('a'); a.href = URL.createObjectURL(b); a.download = cur.id + '.jsonl'; a.click(); URL.revokeObjectURL(a.href);
+};
+$('rn').onclick = async () => {
+  const t = prompt('New title', cur.title || ''); if (!t || !t.trim()) return;
+  await api('/api/projects/' + encodeURIComponent(project) + '/sessions/' + cur.id, { method: 'PATCH', body: JSON.stringify({ title: t.trim() }) });
+  loadList();
+};
+$('rm').onclick = async () => {
+  if (!confirm('Move this session to the hub trash?\n\n' + (cur.title || cur.id))) return;
+  await api('/api/projects/' + encodeURIComponent(project) + '/sessions/' + cur.id, { method: 'DELETE' });
+  start();
+};
+
+if (token) api('/api/ping').then(start).catch(() => show(false)); else show(false);
+</script>
+</body>
+</html>

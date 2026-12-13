@@ -1,0 +1,11 @@
+# binaries
+/ferry
+/ferry-*
+*.exe
+# editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+# local test data
+/tmp/
