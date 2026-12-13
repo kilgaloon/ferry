@@ -976,7 +976,7 @@ func syncBundle(cfg *Config, o *opts, cl *Client, kind, project, cwd, localDir s
 	}
 	var newF, diffF []FileInfo
 	for _, f := range srcM {
-		if !pullAllowed(kind, push, f.Path, allow) {
+		if !push && !allow(f.Path) { // when pulling, never write paths the local allowlist (incl. git-tracked skip) rejects
 			continue
 		}
 		d, ok := dmap[f.Path]
@@ -1110,11 +1110,6 @@ func syncBundle(cfg *Config, o *opts, cl *Client, kind, project, cwd, localDir s
 	if push && cfg.SignKey == "" {
 		fmt.Println("  (unsigned: run `ferry key new` to sign pushes)")
 	}
-}
-
-// when pulling, never write over paths git tracks (the hub allowlist is checked by the local `allow` on extract too)
-func pullAllowed(kind string, push bool, rel string, allow func(string) bool) bool {
-	return push || allow(rel)
 }
 
 func cmdInit(args []string) {

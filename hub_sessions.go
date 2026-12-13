@@ -14,6 +14,59 @@ import (
 	"time"
 )
 
+func (h *Hub) sess(w http.ResponseWriter, r *http.Request) (dir, id string, ok bool) {
+	p, id := r.PathValue("p"), r.PathValue("id")
+	if !validName.MatchString(p) || !validID.MatchString(id) {
+		httpErr(w, 400, "bad project or session id")
+		return "", "", false
+	}
+	return h.sessDir(p), id, true
+}
+
+func (h *Hub) listProjects(w http.ResponseWriter, r *http.Request) {
+	type P struct {
+		Name     string `json:"name"`
+		Sessions int    `json:"sessions"`
+	}
+	out := []P{}
+	ents, _ := os.ReadDir(filepath.Join(h.dir, "projects"))
+	for _, e := range ents {
+		if e.IsDir() {
+			n, _ := filepath.Glob(filepath.Join(h.sessDir(e.Name()), "*.jsonl"))
+			out = append(out, P{e.Name(), len(n)})
+		}
+	}
+	jsonOut(w, out)
+}
+
+func (h *Hub) getRaw(w http.ResponseWriter, r *http.Request) {
+	dir, id, ok := h.sess(w, r)
+	if !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson")
+	w.Header().Set("Content-Disposition", `attachment; filename="`+id+`.jsonl"`)
+	http.ServeFile(w, r, filepath.Join(dir, id+".jsonl"))
+}
+
+func (h *Hub) getHash(w http.ResponseWriter, r *http.Request) {
+	dir, id, ok := h.sess(w, r)
+	if !ok {
+		return
+	}
+	n, err := strconv.ParseInt(r.URL.Query().Get("n"), 10, 64)
+	if err != nil || n < 0 {
+		httpErr(w, 400, "bad n")
+		return
+	}
+	sum, err := prefixHash(filepath.Join(dir, id+".jsonl"), n)
+	if err != nil {
+		httpErr(w, 404, "cannot hash")
+		return
+	}
+	jsonOut(w, map[string]string{"sha": sum})
+}
+
 func (h *Hub) who(r *http.Request) (machine, remote string) {
 	machine = strings.Map(func(c rune) rune {
 		if c < 32 || c == 127 {
@@ -209,105 +262,4 @@ func (h *Hub) auditList(w http.ResponseWriter, r *http.Request) {
 		n = 200
 	}
 	jsonOut(w, h.readAudit(r.URL.Query().Get("project"), "", n))
-}
-
-// ---- bundles: manifest with signature records, staged put, signature upload ----
-
-func (h *Hub) sigsPath(kind, project string) string {
-	name := project
-	if kind == "user" {
-		name = "_user"
-	}
-	return filepath.Join(h.dir, "sigs", kind, name+".json")
-}
-
-func (h *Hub) loadSigs(kind, project string) map[string]sigMeta {
-	m := map[string]sigMeta{}
-	readJSON(h.sigsPath(kind, project), &m)
-	return m
-}
-
-func (h *Hub) bundleManifest(w http.ResponseWriter, r *http.Request) {
-	root, allow, ok := h.bundle(w, r)
-	if !ok {
-		return
-	}
-	project := r.URL.Query().Get("project")
-	files := manifest(root, allow)
-	sigs := h.loadSigs(r.PathValue("kind"), project)
-	for i := range files {
-		if sm, ok := sigs[files[i].Path]; ok {
-			files[i].Machine = sm.Machine
-			if sm.SHA == files[i].SHA {
-				files[i].Sig, files[i].KeyID = sm.Sig, sm.KeyID
-			} else {
-				files[i].Stale = true
-			}
-		}
-	}
-	jsonOut(w, files)
-}
-
-func (h *Hub) bundlePut(w http.ResponseWriter, r *http.Request) {
-	root, allow, ok := h.bundle(w, r)
-	if !ok {
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	written, err := extractStaged(r.Body, root, r.URL.Query().Get("keep") == "1", allow, nil)
-	if err != nil {
-		httpErr(w, 400, err.Error())
-		return
-	}
-	kind, project := r.PathValue("kind"), r.URL.Query().Get("project")
-	sigs := h.loadSigs(kind, project) // replaced files lose their old signature record
-	for _, n := range written {
-		delete(sigs, n)
-	}
-	os.MkdirAll(filepath.Dir(h.sigsPath(kind, project)), 0o700)
-	writeJSON(h.sigsPath(kind, project), sigs)
-	machine, remote := h.who(r)
-	h.audit(AuditEntry{Op: "bundle-push", Project: project, Kind: kind, Files: len(written), Machine: machine, Remote: remote})
-	jsonOut(w, map[string]string{"ok": "stored"})
-}
-
-func (h *Hub) bundleSigs(w http.ResponseWriter, r *http.Request) {
-	root, allow, ok := h.bundle(w, r)
-	if !ok {
-		return
-	}
-	var body struct {
-		KeyID string `json:"keyid"`
-		Files []struct {
-			Path string `json:"path"`
-			SHA  string `json:"sha"`
-			Sig  string `json:"sig"`
-		} `json:"files"`
-	}
-	if json.NewDecoder(r.Body).Decode(&body) != nil {
-		httpErr(w, 400, "bad body")
-		return
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	kind, project := r.PathValue("kind"), r.URL.Query().Get("project")
-	sigs := h.loadSigs(kind, project)
-	machine, _ := h.who(r)
-	n := 0
-	for _, f := range body.Files {
-		if !allow(f.Path) || strings.Contains(f.Path, "..") {
-			continue
-		}
-		if got, err := fileSHA(filepath.Join(root, filepath.FromSlash(f.Path))); err != nil || got != f.SHA {
-			continue // only record signatures for exactly what is stored
-		}
-		sigs[f.Path] = sigMeta{SHA: f.SHA, Sig: f.Sig, KeyID: body.KeyID, Machine: machine, Time: time.Now().UTC().Format(time.RFC3339)}
-		n++
-	}
-	os.MkdirAll(filepath.Dir(h.sigsPath(kind, project)), 0o700)
-	writeJSON(h.sigsPath(kind, project), sigs)
-	_, remote := h.who(r)
-	h.audit(AuditEntry{Op: "bundle-sign", Project: project, Kind: kind, Files: n, Signed: n > 0, KeyID: body.KeyID, Machine: machine, Remote: remote})
-	jsonOut(w, map[string]int{"recorded": n})
 }
